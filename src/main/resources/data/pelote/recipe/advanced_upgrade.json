@@ -1,0 +1,32 @@
+{
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:not",
+      "value": {
+        "type": "neoforge:mod_loaded",
+        "modid": "mekanism"
+      }
+    }
+  ],
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "MSM",
+    "SCS",
+    "MSM"
+  ],
+  "key": {
+    "M": {
+      "item": "minecraft:iron_ingot"
+    },
+    "S": {
+      "item": "minecraft:redstone"
+    },
+    "C": {
+      "item": "pelote:cable"
+    }
+  },
+  "result": {
+    "id": "pelote:advanced_upgrade",
+    "count": 1
+  }
+}

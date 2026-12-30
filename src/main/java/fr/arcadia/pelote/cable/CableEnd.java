@@ -29,12 +29,11 @@ import java.util.Map;
 import java.util.function.Function;
 
 /**
- * One connection of a pipe to a machine: its settings, and the work of a sending one. Every {@link #INTERVAL_TICKS} it
- * moves one large batch of each cargo from its machine to the receiving connections of the network. A sender that moves
+ * One connection of a pipe to a machine: its settings, and the work of a sending one. At each interval it
+ * moves one batch, sized by its tier, of each cargo from its machine to the receiving connections of the network. A sender that moves
  * nothing waits twice as long each time, up to {@link #MAX_DELAY_TICKS}.
  */
 public final class CableEnd {
-    public static final int INTERVAL_TICKS = 10;
     public static final int MAX_DELAY_TICKS = 80;
 
     private static final int FACES = 6;
@@ -46,8 +45,12 @@ public final class CableEnd {
     private final Map<Cargo, BlockCapabilityCache<?, Direction>[]> caches = new EnumMap<>(Cargo.class);
     private CableNetworks.Network lastNetwork;
     private long nextBatchTick;
-    private int delayTicks = INTERVAL_TICKS;
-    private int turn;
+    private int delayTicks;
+    Tier tier = Tier.BASIC;
+    /** The receiver served last, per cargo: a round robin goes on from there. */
+    private final Map<Cargo, CableEnd> served = new EnumMap<>(Cargo.class);
+    /** The name stuck on with the label gun, empty for none. */
+    String label = "";
 
     CableEnd(CableBlockEntity pipe, Direction side) {
         this.pipe = pipe;
@@ -76,6 +79,35 @@ public final class CableEnd {
 
     CableBlockEntity pipe() {
         return pipe;
+    }
+
+    public String label() {
+        return label;
+    }
+
+    public void setLabel(String label) {
+        this.label = label;
+        pipe.setChanged();
+    }
+
+    public Tier tier() {
+        return tier;
+    }
+
+    public void setTier(Tier tier) {
+        this.tier = tier;
+        wake();
+        pipe.tiersChanged();
+    }
+
+    /** Whether a filter entry sending to {@code destination} means this connection. */
+    boolean is(CableFilter.Destination destination) {
+        return destination.pipe().equals(pipePos()) && destination.side() == side
+            && destination.dimension() == pipe.getLevel().dimension();
+    }
+
+    CableFilter.Destination destination() {
+        return new CableFilter.Destination(pipe.getLevel().dimension(), pipePos(), side);
     }
 
     public void setMode(Cargo cargo, PortMode mode) {
@@ -149,22 +181,25 @@ public final class CableEnd {
         wake();
     }
 
-    /** Each click on "send to" takes the next receiving connection of the network, then none again. */
+    /** Each click on "send to" takes the next receiving connection, the closest first, then none again. */
     void nextDestination(int slot) {
         List<CableFilter.Destination> receivers = new ArrayList<>();
-        for (CableEnd other : others(CableNetworks.of(pipe.getLevel(), pipe.getBlockPos()))) {
-            if (other.settings(Cargo.ITEMS).mode == PortMode.INSERT) {
-                receivers.add(new CableFilter.Destination(other.pipePos(), other.side));
+        List<Peer> peers = others(CableNetworks.of(pipe.getLevel(), pipe.getBlockPos()));
+        // Those of this side of the relays first
+        peers.sort(Comparator.<Peer, Boolean>comparing(peer -> peer.via() != null)
+            .thenComparingDouble(peer -> peer.end().pipePos().distSqr(pipe.getBlockPos())));
+        for (Peer peer : peers) {
+            if (peer.end().settings(Cargo.ITEMS).mode == PortMode.INSERT) {
+                receivers.add(peer.end().destination());
             }
         }
-        receivers.sort(Comparator.comparingDouble(to -> to.pipe().distSqr(pipe.getBlockPos())));
         CableFilter.Destination current = filter.rule(slot).destination;
         int next = current == null ? 0 : receivers.indexOf(current) + 1;
         setDestination(slot, next < receivers.size() ? receivers.get(next) : null);
     }
 
     private void wake() {
-        delayTicks = INTERVAL_TICKS;
+        delayTicks = 0;
         nextBatchTick = 0;
         pipe.setChanged();
     }
@@ -196,7 +231,7 @@ public final class CableEnd {
         CableNetworks.Network network = CableNetworks.of(level, pipe.getBlockPos());
         if (network != lastNetwork) {
             lastNetwork = network;
-            delayTicks = INTERVAL_TICKS;
+            delayTicks = 0;
             nextBatchTick = 0;
         }
         long now = level.getGameTime();
@@ -204,50 +239,81 @@ public final class CableEnd {
             return;
         }
         boolean moved = sendBatch(network);
-        delayTicks = moved ? INTERVAL_TICKS : Math.min(delayTicks * 2, MAX_DELAY_TICKS);
+        int interval = PeloteConfig.INTERVAL.get();
+        delayTicks = moved ? interval : Math.clamp(delayTicks * 2L, interval, Math.max(interval, MAX_DELAY_TICKS));
         nextBatchTick = now + delayTicks;
     }
 
-    List<CableEnd> others(CableNetworks.Network network) {
-        List<CableEnd> others = new ArrayList<>();
+    /** A connection this one can reach: {@code via} is null without a relay in between. */
+    record Peer(CableEnd end, @Nullable CableNetworks.Reach via) {
+    }
+
+    List<Peer> others(CableNetworks.Network network) {
+        List<Peer> others = new ArrayList<>();
+        collect(network, null, others);
+        for (CableNetworks.Reach reach : CableNetworks.reaches(network)) {
+            collect(reach.network(), reach, others);
+        }
+        return others;
+    }
+
+    private void collect(CableNetworks.Network network, @Nullable CableNetworks.Reach via, List<Peer> into) {
         for (BlockPos pos : network.ends()) {
-            if (pipe.getLevel().getBlockEntity(pos) instanceof CableBlockEntity other) {
+            if (network.level().getBlockEntity(pos) instanceof CableBlockEntity other) {
                 for (Direction direction : Direction.values()) {
                     // Two connections to the same machine would only move its content in circles
-                    if (other.connects(direction) && !pos.relative(direction).equals(machinePos())) {
-                        others.add(other.end(direction));
+                    if (other.connects(direction)
+                        && !(network.level() == pipe.getLevel() && pos.relative(direction).equals(machinePos()))) {
+                        into.add(new Peer(other.end(direction), via));
                     }
                 }
             }
         }
-        return others;
     }
 
     boolean powered() {
         return pipe.getLevel().hasNeighborSignal(pipe.getBlockPos());
     }
 
-    /** A receiving connection, its handler and the pipes between it and this sender. */
-    record Target<H>(CableEnd end, H handler, List<BlockPos> route) {
+    /**
+     * A receiving connection and its handler.
+     *
+     * @param route    the pipes from this sender to the receiver, or to the relay that leads to it
+     * @param distance the length of the whole way
+     */
+    record Target<H>(CableEnd end, H handler, List<BlockPos> route, int distance) {
+        /** The face a capsule drawn along the route goes into: the receiver's, or the relay's. */
+        Direction entry() {
+            if (distance == route.size()) {
+                return end.side;
+            }
+            BlockPos step = route.getLast().subtract(route.get(route.size() - 2));
+            return Direction.fromDelta(step.getX(), step.getY(), step.getZ());
+        }
     }
 
-    <H> List<Target<H>> targets(Cargo cargo, CableNetworks.Network network, List<CableEnd> others, Function<CableEnd, H> handlerOf) {
+    <H> List<Target<H>> targets(Cargo cargo, CableNetworks.Network network, List<Peer> others, Function<CableEnd, H> handlerOf) {
         CargoSettings mine = settings(cargo);
         List<Target<H>> targets = new ArrayList<>();
-        for (CableEnd other : others) {
+        for (Peer peer : others) {
+            CableEnd other = peer.end();
             CargoSettings theirs = other.settings(cargo);
             if (theirs.mode != PortMode.INSERT || theirs.channel != mine.channel || !theirs.redstone.allows(other.powered())) {
                 continue;
             }
             H handler = handlerOf.apply(other);
             if (handler != null) {
-                targets.add(new Target<>(other, handler, network.route(pipe.getLevel(), pipe.getBlockPos(), other.pipePos())));
+                CableNetworks.Reach via = peer.via();
+                List<BlockPos> route = network.route(pipe.getBlockPos(), via == null ? other.pipePos() : via.exit());
+                int distance = route.size()
+                    + (via == null ? 0 : via.behind() + via.network().route(via.entry(), other.pipePos()).size());
+                targets.add(new Target<>(other, handler, route, distance));
             }
         }
         switch (mine.share) {
-            case NEAREST -> targets.sort(Comparator.comparingInt(target -> target.route().size()));
-            case FARTHEST -> targets.sort(Comparator.comparingInt((Target<H> target) -> target.route().size()).reversed());
-            case ROUND_ROBIN -> Collections.rotate(targets, -(turn % Math.max(1, targets.size())));
+            case NEAREST -> targets.sort(Comparator.comparingInt(Target::distance));
+            case FARTHEST -> targets.sort(Comparator.comparingInt((Target<H> target) -> target.distance()).reversed());
+            case ROUND_ROBIN -> startAfter(targets, served.get(cargo));
             case RANDOM -> {
                 for (int i = targets.size() - 1; i > 0; i--) {
                     Collections.swap(targets, i, pipe.getLevel().random.nextInt(i + 1));
@@ -259,8 +325,21 @@ public final class CableEnd {
         return targets;
     }
 
+    /**
+     * Puts first the receiver that follows the last one served. Not a count of batches: the receivers that refuse the
+     * cargo would give their turns to whoever comes after them.
+     */
+    private static <H> void startAfter(List<Target<H>> targets, @Nullable CableEnd last) {
+        for (int i = 0; i < targets.size(); i++) {
+            if (targets.get(i).end() == last) {
+                Collections.rotate(targets, -(i + 1));
+                return;
+            }
+        }
+    }
+
     private boolean sendBatch(CableNetworks.Network network) {
-        List<CableEnd> others = others(network);
+        List<Peer> others = others(network);
         boolean powered = powered();
         boolean moved = false;
         for (Cargo cargo : Cargo.values()) {
@@ -275,7 +354,6 @@ public final class CableEnd {
                 case CHEMICAL -> MekanismBridge.LOADED && send(cargo, network, others, CableEnd::chemicals, MekanismBridge::move);
             };
         }
-        turn = (turn + 1) & Integer.MAX_VALUE;
         return moved;
     }
 
@@ -283,38 +361,41 @@ public final class CableEnd {
         int move(H source, H receiver, int budget);
     }
 
-    private <H> boolean send(Cargo cargo, CableNetworks.Network network, List<CableEnd> others, Function<CableEnd, H> handlerOf, Mover<H> mover) {
+    private <H> boolean send(Cargo cargo, CableNetworks.Network network, List<Peer> others, Function<CableEnd, H> handlerOf, Mover<H> mover) {
         H source = handlerOf.apply(this);
         if (source == null) {
             return false;
         }
-        int budget = cargo.batch;
+        int batch = tier.stats().batch(cargo);
+        int budget = batch;
         List<BlockPos> shown = null;
         Direction entry = null;
         for (Target<H> target : targets(cargo, network, others, handlerOf)) {
-            int moved = mover.move(source, target.handler(), budget);
-            if (moved > 0) {
-                budget -= moved;
-                if (shown == null) {
-                    shown = target.route();
-                    entry = target.end().side;
-                }
-            }
             if (budget <= 0) {
                 break;
             }
+            int moved = mover.move(source, target.handler(), budget);
+            if (moved > 0) {
+                budget -= moved;
+                served.put(cargo, target.end());
+                if (shown == null) {
+                    shown = target.route();
+                    entry = target.entry();
+                }
+            }
         }
         launch(cargo, shown, entry);
-        return budget < cargo.batch;
+        return budget < batch;
     }
 
-    private boolean sendItems(CableNetworks.Network network, List<CableEnd> others) {
+    private boolean sendItems(CableNetworks.Network network, List<Peer> others) {
         IItemHandler source = items();
         if (source == null) {
             return false;
         }
         List<Target<IItemHandler>> targets = targets(Cargo.ITEMS, network, others, CableEnd::items);
-        int budget = Cargo.ITEMS.batch;
+        int batch = tier.stats().items();
+        int budget = batch;
         List<BlockPos> shown = null;
         Direction entry = null;
         for (int slot = 0; slot < source.getSlots() && budget > 0 && !targets.isEmpty(); slot++) {
@@ -325,7 +406,7 @@ public final class CableEnd {
                 }
                 CableFilter.Destination route = filter.routeOf(offered);
                 if (route != null) {
-                    if (!route.pipe().equals(target.end().pipePos()) || route.side() != target.end().side) {
+                    if (!target.end().is(route)) {
                         continue;
                     }
                 } else if (!filter.accepts(offered)) {
@@ -345,15 +426,16 @@ public final class CableEnd {
                     ItemStack refused = ItemHandlerHelper.insertItem(target.handler(), taken, false);
                     budget -= taken.getCount() - refused.getCount();
                     giveBack(source, refused);
+                    served.put(Cargo.ITEMS, target.end());
                     if (shown == null) {
                         shown = target.route();
-                        entry = target.end().side;
+                        entry = target.entry();
                     }
                 }
             }
         }
         launch(Cargo.ITEMS, shown, entry);
-        return budget < Cargo.ITEMS.batch;
+        return budget < batch;
     }
 
     /** How many more of this item the receiver wants. Counting its machine is only paid when a limit is set. */

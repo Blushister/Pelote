@@ -5,13 +5,17 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 
 import javax.annotation.Nullable;
 import java.util.Comparator;
@@ -29,7 +33,7 @@ public final class CableFilter extends SimpleContainer {
     }
 
     /** Where the items of one entry go: the pipe and the face of the receiving connection. */
-    public record Destination(BlockPos pipe, Direction side) {
+    public record Destination(ResourceKey<Level> dimension, BlockPos pipe, Direction side) {
     }
 
     public static final class Rule {
@@ -163,6 +167,7 @@ public final class CableFilter extends SimpleContainer {
             entry.putBoolean("damage", rule.ignoreDamage);
             entry.putBoolean("components", rule.ignoreComponents);
             if (rule.destination != null) {
+                entry.putString("dimension", rule.destination.dimension().location().toString());
                 entry.putLong("pipe", rule.destination.pipe().asLong());
                 entry.putString("side", rule.destination.side().getName());
             }
@@ -189,8 +194,10 @@ public final class CableFilter extends SimpleContainer {
             rule.ignoreDamage = entry.getBoolean("damage");
             rule.ignoreComponents = entry.getBoolean("components");
             Direction side = Direction.byName(entry.getString("side"));
-            if (side != null) {
-                rule.destination = new Destination(BlockPos.of(entry.getLong("pipe")), side);
+            ResourceLocation dimension = ResourceLocation.tryParse(entry.getString("dimension"));
+            if (side != null && dimension != null) {
+                rule.destination = new Destination(ResourceKey.create(Registries.DIMENSION, dimension),
+                    BlockPos.of(entry.getLong("pipe")), side);
             }
         }
     }

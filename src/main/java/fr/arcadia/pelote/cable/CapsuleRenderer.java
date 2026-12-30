@@ -26,7 +26,9 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.model.data.ModelData;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -38,6 +40,9 @@ public final class CapsuleRenderer {
     /** Beyond this many in flight the new ones are not drawn: a factory must not cost frames. */
     private static final int MOST = 200;
 
+    /** Two capsules closer than this would draw into each other: only the older one shows. */
+    private static final double ROOM = 1.5;
+
     /** One capsule in this many is the head of vyrriox instead. */
     private static final int HEAD_ODDS = 100_000;
 
@@ -45,6 +50,8 @@ public final class CapsuleRenderer {
     }
 
     private static final List<Capsule> FLYING = new ArrayList<>();
+    /** Where this frame has drawn a capsule, by block. */
+    private static final Map<BlockPos, Vec3> DRAWN = new HashMap<>();
     private static net.minecraft.world.level.Level world;
     private static ItemStack head;
     private static boolean headNext;
@@ -118,6 +125,7 @@ public final class CapsuleRenderer {
         Vec3 camera = event.getCamera().getPosition();
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
+        DRAWN.clear();
         FLYING.removeIf(capsule -> !draw(minecraft, capsule, (now - capsule.start()) * BLOCKS_PER_TICK, camera, pose, buffers));
         // All of them: the head draws with the types of its skin
         buffers.endBatch();
@@ -143,6 +151,10 @@ public final class CapsuleRenderer {
                 drawHead(minecraft, way.getAxis(), at, camera, LevelRenderer.getLightColor(minecraft.level, pos), pose, buffers);
                 return true;
             }
+            if (crowded(pos, way, at)) {
+                return true;
+            }
+            DRAWN.put(pos, at);
             BakedModel baked = minecraft.getModelManager().getModel(model(capsule.cargo()));
             // Only the gas is see-through
             RenderType type = capsule.cargo() == Cargo.CHEMICAL ? RenderType.translucent() : RenderType.solid();
@@ -159,6 +171,16 @@ public final class CapsuleRenderer {
                 LevelRenderer.getLightColor(minecraft.level, pos), OverlayTexture.NO_OVERLAY, ModelData.EMPTY, type);
             pose.popPose();
             return true;
+        }
+        return false;
+    }
+
+    private static boolean crowded(BlockPos pos, Direction way, Vec3 at) {
+        for (BlockPos near : new BlockPos[] {pos, pos.relative(way), pos.relative(way.getOpposite())}) {
+            Vec3 other = DRAWN.get(near);
+            if (other != null && other.distanceToSqr(at) < ROOM * ROOM) {
+                return true;
+            }
         }
         return false;
     }

@@ -135,7 +135,9 @@ public final class CableScreen extends AbstractContainerScreen<CableMenu> {
         renderAim(graphics, x, y);
         renderPorthole(graphics, x, y);
         sprite(graphics, "title", x + 58, y - 8, 120, 17);
-        centred(graphics, word("title", word("side." + menu.face().getName())), x, imageWidth, y - 4, INK, INK_SHADE);
+        Component title = menu.label().isEmpty() ? word("title", word("side." + menu.face().getName()))
+            : Component.literal(font.plainSubstrByWidth(menu.label(), 112));
+        centred(graphics, title, x, imageWidth, y - 4, INK, INK_SHADE);
         PortMode mode = menu.mode(tab);
         PortMode[] modes = {PortMode.INSERT, PortMode.EXTRACT, PortMode.OFF};
         String[] icons = {"↓ ", "↑ ", "✕ "};
@@ -198,10 +200,19 @@ public final class CableScreen extends AbstractContainerScreen<CableMenu> {
             sprite(graphics, "pod_" + tab.key(), x + 114 + travel, y + 30, 46, 20);
         }
         Component name = machine(menu.face()).getHoverName();
-        String shown = font.plainSubstrByWidth(name.getString(), 58);
-        write(graphics, Component.literal(shown), x + 100, y + 66, INK, INK_SHADE);
-        Component rate = word("rate." + tab.key());
+        // A line of its own: beside the rate, a long name ran into it
+        String shown = font.plainSubstrByWidth(name.getString(), 112);
+        write(graphics, Component.literal(shown), x + 100, y + 22, INK, INK_SHADE);
+        Tier tier = menu.tier();
+        key(graphics, "wide", x + 92, y + 52, 64, 13,
+            tier == Tier.BASIC ? tier.label() : Component.literal("✕ ").append(tier.label()), false,
+            () -> press(CableMenu.REMOVE_UPGRADE, 0));
+        Component rate = word("rate", Amounts.of(tab, tier.stats().batch(tab)), seconds(PeloteConfig.INTERVAL.get()));
         write(graphics, rate, x + 212 - font.width(rate), y + 66, INK, INK_SHADE);
+    }
+
+    private static String seconds(int ticks) {
+        return ticks % 20 == 0 ? Integer.toString(ticks / 20) : Double.toString(ticks / 20.0);
     }
 
     private void renderPanel(GuiGraphics graphics, int x, int y) {
@@ -345,15 +356,15 @@ public final class CableScreen extends AbstractContainerScreen<CableMenu> {
     private void renderDestination(GuiGraphics graphics, int slot, int x, int y) {
         write(graphics, word("send_to"), x + 12, y + 115, LABEL, SHADE);
         sprite(graphics, "cell", x + 12, y + 125, 18, 18);
-        CableFilter.Destination to = menu.destination(slot);
+        MenuInfoPayload.Destination to = menu.destination(slot);
         if (to == null) {
             write(graphics, word("anywhere"), x + 35, y + 130, LIGHT, SHADE);
         } else {
-            BlockPos target = to.pipe().relative(to.side());
-            ItemStack block = new ItemStack(minecraft.level.getBlockState(target).getBlock());
-            graphics.renderItem(block, x + 13, y + 126);
-            write(graphics, Component.literal(font.plainSubstrByWidth(block.getHoverName().getString(), 108)), x + 35, y + 126, LIGHT, SHADE);
-            write(graphics, word("away", to.pipe().distManhattan(menu.pos())), x + 35, y + 136, 0x8A8F99, SHADE);
+            graphics.renderItem(new ItemStack(to.machine()), x + 13, y + 126);
+            // The name given with the label gun, or else that of the block
+            String name = to.label().isEmpty() ? to.machine().getName().getString() : to.label();
+            write(graphics, Component.literal(font.plainSubstrByWidth(name, 108)), x + 35, y + 126, LIGHT, SHADE);
+            write(graphics, to.away() < 0 ? word("other_dimension") : word("away", to.away()), x + 35, y + 136, 0x8A8F99, SHADE);
             key(graphics, "clear", x + 148, y + 125, 19, 18, Component.literal("✕"), false, () -> press(CableMenu.CLEAR_DESTINATION, slot));
         }
         zones.add(new Zone(x + 12, y + 125, 134, 18, () -> press(CableMenu.DESTINATION, slot)));

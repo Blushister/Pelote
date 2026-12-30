@@ -3,6 +3,8 @@ package fr.arcadia.pelote.cable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -12,8 +14,13 @@ import net.minecraft.world.inventory.ContainerData;
 import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Blocks;
+import net.neoforged.neoforge.network.PacketDistributor;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * The window of the connections of one pipe, one face at a time. The filter slots are ghosts: they remember a copy of one
@@ -37,19 +44,24 @@ public final class CableMenu extends AbstractContainerMenu {
     public static final int COPY = 14;
     public static final int PASTE = 15;
     public static final int AIM = 16;
+    public static final int REMOVE_UPGRADE = 17;
 
     private static final String CLIPBOARD = "pelote:pipe_settings";
     private static final int CARGO_DATA = 2;
     private static final int PER_CARGO = 7;
     private static final int SLOT_DATA = CARGO_DATA + PER_CARGO * 4;
-    private static final int PER_SLOT = 6;
-    private static final int DATA_COUNT = SLOT_DATA + PER_SLOT * CableFilter.SLOTS;
+    private static final int PER_SLOT = 2;
+    private static final int TIER_DATA = SLOT_DATA + PER_SLOT * CableFilter.SLOTS;
+    private static final int DATA_COUNT = TIER_DATA + 1;
 
     private final BlockPos pos;
     @Nullable
     private final CableBlockEntity pipe;
     private Direction face;
     private final ContainerData data;
+    private final Player viewer;
+    @Nullable
+    private MenuInfoPayload info;
     /** Client side: the filter slots only show on the items tab. */
     private boolean filterShown = true;
 
@@ -71,6 +83,7 @@ public final class CableMenu extends AbstractContainerMenu {
         this.pos = pos;
         this.pipe = pipe;
         this.face = face;
+        viewer = inventory.player;
         data = pipe == null ? new SimpleContainerData(DATA_COUNT) : serverData();
         Container ghosts = new Ghosts();
         for (int column = 0; column < CableFilter.SLOTS; column++) {
@@ -170,6 +183,9 @@ public final class CableMenu extends AbstractContainerMenu {
                 if (index == 1) {
                     return end().filter().isWhitelist() ? 1 : 0;
                 }
+                if (index == TIER_DATA) {
+                    return end().tier().ordinal();
+                }
                 if (index < SLOT_DATA) {
                     CargoSettings of = end().settings(Cargo.values()[(index - CARGO_DATA) / PER_CARGO]);
                     return switch ((index - CARGO_DATA) % PER_CARGO) {
@@ -184,18 +200,56 @@ public final class CableMenu extends AbstractContainerMenu {
                     };
                 }
                 CableFilter.Rule rule = end().filter().rule((index - SLOT_DATA) / PER_SLOT);
-                CableFilter.Destination to = rule.destination();
-                BlockPos offset = to == null ? BlockPos.ZERO : to.pipe().subtract(pos);
-                return switch ((index - SLOT_DATA) % PER_SLOT) {
-                    case 0 -> rule.match().ordinal() | (rule.ignoresDamage() ? 4 : 0) | (rule.ignoresComponents() ? 8 : 0);
-                    case 1 -> rule.tag();
-                    case 2 -> offset.getX();
-                    case 3 -> offset.getY();
-                    case 4 -> offset.getZ();
-                    default -> to == null ? -1 : to.side().ordinal();
-                };
+                return (index - SLOT_DATA) % PER_SLOT == 0
+                    ? rule.match().ordinal() | (rule.ignoresDamage() ? 4 : 0) | (rule.ignoresComponents() ? 8 : 0)
+                    : rule.tag();
             }
         };
+    }
+
+    /** Sent apart from the data slots: names, and machines the client may not see. */
+    @Override
+    public void broadcastChanges() {
+        super.broadcastChanges();
+        if (pipe != null && viewer instanceof ServerPlayer player) {
+            MenuInfoPayload now = readInfo();
+            if (!now.equals(info)) {
+                info = now;
+                PacketDistributor.sendToPlayer(player, now);
+            }
+        }
+    }
+
+    private MenuInfoPayload readInfo() {
+        List<Optional<MenuInfoPayload.Destination>> destinations = new ArrayList<>(CableFilter.SLOTS);
+        for (int slot = 0; slot < CableFilter.SLOTS; slot++) {
+            destinations.add(Optional.ofNullable(end().filter().rule(slot).destination()).map(this::describe));
+        }
+        return new MenuInfoPayload(containerId, end().label(), destinations);
+    }
+
+    private MenuInfoPayload.Destination describe(CableFilter.Destination to) {
+        ServerLevel level = ((ServerLevel) pipe.getLevel()).getServer().getLevel(to.dimension());
+        BlockPos machine = to.pipe().relative(to.side());
+        boolean loaded = level != null && level.isLoaded(machine) && level.isLoaded(to.pipe());
+        String label = loaded && level.getBlockEntity(to.pipe()) instanceof CableBlockEntity other && other.connects(to.side())
+            ? other.end(to.side()).label() : "";
+        return new MenuInfoPayload.Destination(loaded ? level.getBlockState(machine).getBlock() : Blocks.AIR, label,
+            level == pipe.getLevel() ? to.pipe().distManhattan(pos) : -1);
+    }
+
+    /** Client side. */
+    void receive(MenuInfoPayload received) {
+        info = received;
+    }
+
+    public String label() {
+        return info == null ? "" : info.label();
+    }
+
+    @Nullable
+    public MenuInfoPayload.Destination destination(int slot) {
+        return info == null ? null : info.destinations().get(slot).orElse(null);
     }
 
     public BlockPos pos() {
@@ -204,6 +258,10 @@ public final class CableMenu extends AbstractContainerMenu {
 
     public Direction face() {
         return Direction.values()[data.get(0)];
+    }
+
+    public Tier tier() {
+        return Tier.values()[data.get(TIER_DATA)];
     }
 
     public boolean isWhitelist() {
@@ -262,12 +320,6 @@ public final class CableMenu extends AbstractContainerMenu {
 
     public int tag(int slot) {
         return rule(slot, 1);
-    }
-
-    @Nullable
-    public CableFilter.Destination destination(int slot) {
-        int side = rule(slot, 5);
-        return side < 0 ? null : new CableFilter.Destination(pos.offset(rule(slot, 2), rule(slot, 3), rule(slot, 4)), Direction.values()[side]);
     }
 
     public void showFilter(boolean shown) {
@@ -361,6 +413,13 @@ public final class CableMenu extends AbstractContainerMenu {
                 Direction now = end.settings(cargos[argument]).aim();
                 int next = (now == null ? 0 : now.ordinal() + 1) + 1;
                 end.setAim(cargos[argument], next > 6 ? null : Direction.values()[next - 1]);
+            }
+            case REMOVE_UPGRADE -> {
+                if (!player.mayBuild()) {
+                    return false;
+                }
+                UpgradeItem.give(player, end.tier());
+                end.setTier(Tier.BASIC);
             }
             case WHITELIST -> end.setWhitelist(!end.filter().isWhitelist());
             case MATCH -> {

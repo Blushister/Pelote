@@ -18,6 +18,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
@@ -61,8 +62,11 @@ public final class ProbeOverlay {
     public static boolean isShown() {
         Minecraft minecraft = Minecraft.getInstance();
         return reading != null && minecraft.level == world && minecraft.player != null
-            && (minecraft.player.getMainHandItem().getItem() instanceof NetworkProbeItem
-            || minecraft.player.getOffhandItem().getItem() instanceof NetworkProbeItem);
+            && (reads(minecraft.player.getMainHandItem()) || reads(minecraft.player.getOffhandItem()));
+    }
+
+    private static boolean reads(ItemStack stack) {
+        return stack.getItem() instanceof NetworkProbeItem || stack.getItem() instanceof LabelGunItem;
     }
 
     /** The way from each sender to each of its receivers, along the cables that were read. */
@@ -206,8 +210,14 @@ public final class ProbeOverlay {
         }
     }
 
+    /** The name of the connection, what is wrong with it, or both. */
     private static Component sign(ProbePayload.Connection connection) {
-        return Component.translatable("pelote.cable.probe." + connection.state().name().toLowerCase(Locale.ROOT));
+        if (!connection.state().isWorthSaying()) {
+            return Component.literal(connection.label());
+        }
+        Component trouble = Component.translatable("pelote.cable.probe." + connection.state().name().toLowerCase(Locale.ROOT));
+        return connection.label().isEmpty() ? trouble
+            : Component.translatable("pelote.cable.probe.named", connection.label(), trouble);
     }
 
     private static void drawSigns(Minecraft minecraft, PoseStack pose, Vec3 camera, RenderLevelStageEvent event) {
@@ -216,7 +226,7 @@ public final class ProbeOverlay {
         Map<BlockPos, Integer> stacked = new HashMap<>();
         for (ProbePayload.Connection connection : reading.connections()) {
             BlockPos machine = connection.pipe().relative(connection.side());
-            if (!connection.state().isWorthSaying() || camera.distanceTo(Vec3.atCenterOf(machine)) > SIGNS_WITHIN) {
+            if (!connection.state().isWorthSaying() && connection.label().isEmpty() || camera.distanceTo(Vec3.atCenterOf(machine)) > SIGNS_WITHIN) {
                 continue;
             }
             // Several connections of one machine pile their signs up

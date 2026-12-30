@@ -9,3 +9,7 @@ libs/*.jar
 Branding/source/
 local/
 __pycache__/
+
+# Page pictures and the tools that make them: the pictures are hosted in Blushister/images
+run-*/
+images/

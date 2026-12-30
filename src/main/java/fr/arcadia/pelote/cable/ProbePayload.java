@@ -17,7 +17,7 @@ public record ProbePayload(List<BlockPos> cables, List<Connection> connections) 
     public static final int MAX_CONNECTIONS = 512;
 
     /** @param feeds the places, in the list of connections, of those this one sends to */
-    public record Connection(BlockPos pipe, Direction side, ProbeState state, Cargo cargo, List<Integer> feeds) {
+    public record Connection(BlockPos pipe, Direction side, ProbeState state, Cargo cargo, List<Integer> feeds, String label) {
     }
 
     public static final Type<ProbePayload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(Pelote.MOD_ID, "probe"));
@@ -31,13 +31,14 @@ public record ProbePayload(List<BlockPos> cables, List<Connection> connections) 
             out.writeEnum(connection.state);
             out.writeEnum(connection.cargo);
             out.writeCollection(connection.feeds, FriendlyByteBuf::writeVarInt);
+            out.writeUtf(connection.label);
         });
     }
 
     private static ProbePayload read(RegistryFriendlyByteBuf buffer) {
         List<BlockPos> cables = buffer.readList(in -> in.readBlockPos());
         List<Connection> connections = buffer.readList(in -> new Connection(in.readBlockPos(), in.readEnum(Direction.class),
-            in.readEnum(ProbeState.class), in.readEnum(Cargo.class), in.readList(FriendlyByteBuf::readVarInt)));
+            in.readEnum(ProbeState.class), in.readEnum(Cargo.class), in.readList(FriendlyByteBuf::readVarInt), in.readUtf()));
         return new ProbePayload(cables, connections);
     }
 

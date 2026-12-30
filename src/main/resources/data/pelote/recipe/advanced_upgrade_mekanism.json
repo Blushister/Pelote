@@ -1,0 +1,29 @@
+{
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "mekanism"
+    }
+  ],
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ATA",
+    "TCT",
+    "ATA"
+  ],
+  "key": {
+    "A": {
+      "item": "mekanism:alloy_infused"
+    },
+    "T": {
+      "item": "mekanism:advanced_control_circuit"
+    },
+    "C": {
+      "item": "pelote:cable"
+    }
+  },
+  "result": {
+    "id": "pelote:advanced_upgrade",
+    "count": 1
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "values": {
+    "pelote:cable": {
+      "items": 1,
+      "energy": 32000,
+      "fluid": 2500,
+      "chemical": 7500,
+      "range": 128,
+      "dimensions": false
+    },
+    "pelote:advanced_upgrade": {
+      "items": 16,
+      "energy": 512000,
+      "fluid": 10000,
+      "chemical": 20000,
+      "range": 512,
+      "dimensions": false
+    },
+    "pelote:elite_upgrade": {
+      "items": 32,
+      "energy": 4096000,
+      "fluid": 80000,
+      "chemical": 640000,
+      "range": -1,
+      "dimensions": false
+    },
+    "pelote:ultimate_upgrade": {
+      "items": 64,
+      "energy": 32768000,
+      "fluid": 320000,
+      "chemical": 2560000,
+      "range": -1,
+      "dimensions": true
+    }
+  }
+}

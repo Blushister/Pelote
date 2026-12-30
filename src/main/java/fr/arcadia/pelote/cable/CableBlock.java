@@ -84,7 +84,8 @@ public final class CableBlock extends Block implements EntityBlock {
 
     private static CableSide joined(LevelAccessor level, BlockPos pos, Direction direction, CableSide current) {
         BlockPos next = pos.relative(direction);
-        if (level.getBlockState(next).getBlock() instanceof CableBlock) {
+        Block neighbour = level.getBlockState(next).getBlock();
+        if (neighbour instanceof CableBlock || neighbour instanceof RelayBlock) {
             return CableSide.PIPE;
         }
         if (level instanceof Level loaded && !loaded.getBlockState(next).isAir()
@@ -247,6 +248,9 @@ public final class CableBlock extends Block implements EntityBlock {
     protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
         if (!newState.is(this)) {
             CableNetworks.forgetLevel(level);
+            if (level.getBlockEntity(pos) instanceof CableBlockEntity pipe) {
+                pipe.forget(0);
+            }
         } else {
             if (machineSides(state) != machineSides(newState)) {
                 CableNetworks.forgetLevel(level);

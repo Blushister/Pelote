@@ -9,6 +9,7 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -24,6 +25,8 @@ public final class CableBlockEntity extends BlockEntity {
 
     @Nullable
     private DyeColor color;
+    /** On the client only: the tier of each face, two bits each. */
+    private int shownTiers;
 
     public CableBlockEntity(BlockPos pos, BlockState state) {
         super(PeloteContent.PIPE_ENTITY.get(), pos, state);
@@ -40,12 +43,29 @@ public final class CableBlockEntity extends BlockEntity {
         level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
     }
 
-    /** The colour is all the client draws; the settings stay on the server. */
+    /** The colour and the tiers are all the client draws; the settings stay on the server. */
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
         CompoundTag tag = new CompoundTag();
         tag.putByte("color", (byte) (color == null ? -1 : color.getId()));
+        int tiers = 0;
+        for (Map.Entry<Direction, CableEnd> end : ends.entrySet()) {
+            tiers |= end.getValue().tier().ordinal() << 2 * end.getKey().ordinal();
+        }
+        tag.putInt("tiers", tiers);
         return tag;
+    }
+
+    /** Client side. */
+    Tier shownTier(Direction side) {
+        return Tier.values()[shownTiers >> 2 * side.ordinal() & 3];
+    }
+
+    void tiersChanged() {
+        setChanged();
+        if (level != null) {
+            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
+        }
     }
 
     @Override
@@ -71,7 +91,13 @@ public final class CableBlockEntity extends BlockEntity {
 
     /** Drops the settings of the connections that left the mask of machine sides. */
     void forget(int machineSides) {
-        ends.keySet().removeIf(side -> (machineSides & 1 << side.ordinal()) == 0);
+        ends.entrySet().removeIf(entry -> {
+            boolean gone = (machineSides & 1 << entry.getKey().ordinal()) == 0;
+            if (gone && entry.getValue().tier() != Tier.BASIC) {
+                Block.popResource(level, worldPosition, new ItemStack(entry.getValue().tier().upgrade()));
+            }
+            return gone;
+        });
         setChanged();
     }
 
@@ -86,7 +112,17 @@ public final class CableBlockEntity extends BlockEntity {
     @Override
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
-        ends.forEach((side, end) -> tag.put(side.getName(), end.save(registries)));
+        ends.forEach((side, end) -> {
+            CompoundTag saved = end.save(registries);
+            // Not one of the settings: copying a connection must not copy its name
+            if (!end.label().isEmpty()) {
+                saved.putString("label", end.label());
+            }
+            if (end.tier() != Tier.BASIC) {
+                saved.putString("tier", end.tier().key());
+            }
+            tag.put(side.getName(), saved);
+        });
         if (color != null) {
             tag.putByte("color", (byte) color.getId());
         }
@@ -97,9 +133,12 @@ public final class CableBlockEntity extends BlockEntity {
         super.loadAdditional(tag, registries);
         int id = tag.contains("color") ? tag.getByte("color") : -1;
         color = id < 0 ? null : DyeColor.byId(id);
+        shownTiers = tag.getInt("tiers");
         for (Direction side : Direction.values()) {
             if (tag.contains(side.getName())) {
                 end(side).load(tag.getCompound(side.getName()), registries);
+                end(side).label = TextEntry.cut(tag.getCompound(side.getName()).getString("label"));
+                end(side).tier = Tier.byKey(tag.getCompound(side.getName()).getString("tier"));
             }
         }
     }

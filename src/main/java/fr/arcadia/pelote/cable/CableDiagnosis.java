@@ -43,7 +43,7 @@ public final class CableDiagnosis {
     }
 
     private static ProbePayload.Connection read(CableEnd end, CableNetworks.Network network, List<CableEnd> connections) {
-        List<CableEnd> others = end.others(network);
+        List<CableEnd.Peer> others = end.others(network);
         ProbeState state = null;
         Cargo about = Cargo.ITEMS;
         Set<Integer> feeds = new LinkedHashSet<>();
@@ -60,7 +60,7 @@ public final class CableDiagnosis {
         if (state == null) {
             state = receiving(end);
         }
-        return new ProbePayload.Connection(end.pipePos(), end.side(), state, about, List.copyOf(feeds));
+        return new ProbePayload.Connection(end.pipePos(), end.side(), state, about, List.copyOf(feeds), end.label());
     }
 
     /** A connection that sends nothing: does it take something in, is it shut, or is there nothing to plug into? */
@@ -82,23 +82,24 @@ public final class CableDiagnosis {
         return off ? ProbeState.OFF : blocked ? ProbeState.REDSTONE : sends ? ProbeState.NO_ACCESS : ProbeState.NO_ACCESS;
     }
 
-    private static ProbeState sending(CableEnd end, Cargo cargo, CableNetworks.Network network, List<CableEnd> others,
+    private static ProbeState sending(CableEnd end, Cargo cargo, CableNetworks.Network network, List<CableEnd.Peer> others,
                                       Set<Integer> feeds, List<CableEnd> connections) {
         if (!end.settings(cargo).redstone().allows(end.powered())) {
             return ProbeState.REDSTONE;
         }
         List<CableEnd.Target<Object>> targets = end.targets(cargo, network, others, other -> handler(other, cargo));
-        targets.forEach(target -> feeds.add(connections.indexOf(target.end())));
+        // Those beyond a relay are not in the reading: nothing to draw towards them
+        targets.stream().map(target -> connections.indexOf(target.end())).filter(index -> index >= 0).forEach(feeds::add);
         if (targets.isEmpty()) {
             return ProbeState.NO_RECEIVER;
         }
         Object source = handler(end, cargo);
         return switch (cargo) {
             case ITEMS -> items(end, (IItemHandler) source, targets);
-            case ENERGY -> ((IEnergyStorage) source).extractEnergy(cargo.batch, true) <= 0 ? ProbeState.EMPTY
-                : targets.stream().anyMatch(to -> ((IEnergyStorage) to.handler()).receiveEnergy(cargo.batch, true) > 0)
+            case ENERGY -> ((IEnergyStorage) source).extractEnergy(end.tier().stats().energy(), true) <= 0 ? ProbeState.EMPTY
+                : targets.stream().anyMatch(to -> ((IEnergyStorage) to.handler()).receiveEnergy(end.tier().stats().energy(), true) > 0)
                 ? ProbeState.SENDING : ProbeState.FULL;
-            case FLUID -> fluid((IFluidHandler) source, targets);
+            case FLUID -> fluid(end, (IFluidHandler) source, targets);
             // Gases are not simulated: a receiver was found
             case CHEMICAL -> ProbeState.SENDING;
         };
@@ -107,15 +108,14 @@ public final class CableDiagnosis {
     private static ProbeState items(CableEnd end, IItemHandler source, List<CableEnd.Target<Object>> targets) {
         boolean empty = true;
         for (int slot = 0; slot < source.getSlots(); slot++) {
-            var offered = source.extractItem(slot, Cargo.ITEMS.batch, true);
+            var offered = source.extractItem(slot, end.tier().stats().items(), true);
             if (offered.isEmpty()) {
                 continue;
             }
             empty = false;
             CableFilter.Destination route = end.filter().routeOf(offered);
             for (CableEnd.Target<Object> target : targets) {
-                boolean listed = route != null ? route.pipe().equals(target.end().pipePos()) && route.side() == target.end().side()
-                    : end.filter().accepts(offered);
+                boolean listed = route != null ? target.end().is(route) : end.filter().accepts(offered);
                 IItemHandler to = (IItemHandler) target.handler();
                 if (listed && target.end().filter().accepts(offered) && target.end().room(to, offered) > 0
                     && ItemHandlerHelper.insertItem(to, offered, true).getCount() < offered.getCount()) {
@@ -126,8 +126,8 @@ public final class CableDiagnosis {
         return empty ? ProbeState.EMPTY : ProbeState.FULL;
     }
 
-    private static ProbeState fluid(IFluidHandler source, List<CableEnd.Target<Object>> targets) {
-        FluidStack offered = source.drain(Cargo.FLUID.batch, IFluidHandler.FluidAction.SIMULATE);
+    private static ProbeState fluid(CableEnd end, IFluidHandler source, List<CableEnd.Target<Object>> targets) {
+        FluidStack offered = source.drain(end.tier().stats().fluid(), IFluidHandler.FluidAction.SIMULATE);
         if (offered.isEmpty()) {
             return ProbeState.EMPTY;
         }
