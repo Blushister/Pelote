@@ -1,0 +1,11 @@
+.gradle/
+build/
+run/
+.idea/
+*.iml
+# Third-party development jars: copy them by hand, never commit them.
+libs/*.jar
+# Kept on the author's machine: asset tools and tests.
+Branding/source/
+local/
+__pycache__/

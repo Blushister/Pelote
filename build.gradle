@@ -1,0 +1,78 @@
+plugins {
+    id 'net.neoforged.moddev' version '2.0.78'
+}
+
+repositories {
+    mavenCentral()
+}
+
+// Mekanism is an optional dependency: compiled against, installed on the development runs, never bundled.
+dependencies {
+    compileOnly files("libs/Mekanism-1.21.1-${mekanism_version}.jar")
+    runtimeOnly files("libs/Mekanism-1.21.1-${mekanism_version}.jar")
+}
+
+version = "${mod_version}"
+group = "${mod_group}"
+
+base {
+    archivesName = mod_id.replace('_', '-')
+}
+
+neoForge {
+    version = "${neo_version}"
+
+    runs {
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+
+        server {
+            server()
+            gameDirectory = file('run/server')
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.named('processResources') {
+    def replaceProperties = [
+        mod_id          : mod_id,
+        mod_name        : mod_name,
+        mod_version     : mod_version,
+        mod_license     : mod_license,
+        mod_authors     : mod_authors,
+        mod_description : mod_description,
+        neo_version     : neo_version,
+        mekanism_version: mekanism_version,
+        mekanism_min_version: mekanism_min_version,
+    ]
+
+    inputs.properties(replaceProperties)
+
+    filesMatching(['META-INF/neoforge.mods.toml']) {
+        expand(replaceProperties)
+    }
+}
+
+// The license travels with the jar
+tasks.named('jar') {
+    from(['COPYING', 'COPYING.LESSER']) { into 'META-INF' }
+}
+
+// Test runs kept on the author's machine
+def localTests = file('local/test.gradle')
+if (localTests.exists()) {
+    apply from: localTests
+}
